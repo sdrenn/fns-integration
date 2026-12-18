@@ -10,7 +10,7 @@ router = APIRouter(prefix="/users")
 async def bind_url(req: BindRequest, tasks: BackgroundTasks):
     tasks.add_task(bind_task)
     print(req.inn)
-    return "task created"
+    return {"msg": "task created"}
 
 
 @router.get("/{inn}")
