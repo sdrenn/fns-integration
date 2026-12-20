@@ -18,6 +18,13 @@ audit = AuditRepository()
 users = UserRepository()
 
 
+def log_callback(**kwargs):
+    async def lcb(error_text):
+        await audit.log(error_text=error_text, **kwargs)
+
+    return lcb
+
+
 async def round(soap_args: SoapArgs, user_id: int) -> dict | None:
     q = request_builder.build_send_msg(soap_args.method, soap_args.params)
     await audit.log(
@@ -26,7 +33,15 @@ async def round(soap_args: SoapArgs, user_id: int) -> dict | None:
         payload=q,
         related_user_id=user_id,
     )
-    r = await request_queue.req(q)
+    r = await request_queue.req(
+        q,
+        log_callback(
+            direction=Direction.OUTGOING,
+            method_name=soap_args.method,
+            payload=q,
+            related_user_id=user_id,
+        ),
+    )
     await audit.log(
         direction=Direction.INCOMING,
         method_name=soap_args.method,
@@ -57,7 +72,16 @@ async def round(soap_args: SoapArgs, user_id: int) -> dict | None:
             related_user_id=user_id,
             related_message_id=message_id,
         )
-        r = await request_queue.req(q, response_id=message_id)
+        r = await request_queue.req(
+            q,
+            log_callback=log_callback(
+                direction=Direction.OUTGOING,
+                method_name=soap_args.method,
+                payload=q,
+                related_user_id=user_id,
+            ),
+            response_id=message_id,
+        )
 
         status, resp = response_parser.parse_resp(r.text)
         if status == "COMPLETED":
@@ -128,6 +152,10 @@ async def bind_task(user_id: int, req: BindRequestPhone | BindRequestInn):
     msg = req.to_soap_tuple()
     message = await round(msg, user_id)
     if message is None or "Id" not in message:
+        await users.update(
+            user_id=user_id,
+            status="FAILED",
+        )
         return
 
     message_id = message["Id"]
@@ -140,7 +168,11 @@ async def bind_task(user_id: int, req: BindRequestPhone | BindRequestInn):
     result = None
     while result in (None, "IN_PROGRESS"):
         message = await round(msg, user_id)
-        if message is None or "Result" not in message:
+        if message is None or "Result" not in message or "Inn" not in message:
+            await users.update(
+                user_id=user_id,
+                status="FAILED",
+            )
             return
         result = message["Result"]
 
@@ -148,6 +180,7 @@ async def bind_task(user_id: int, req: BindRequestPhone | BindRequestInn):
         await users.update(
             user_id=user_id,
             status=result,
+            inn=message["Inn"],
             confirmed_permissions=[p.value for p in req.permissions],
         )
     else:

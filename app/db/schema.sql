@@ -3,7 +3,7 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS users (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     fio                 TEXT    NOT NULL,
-    inn                 TEXT    UNIQUE,
+    inn                 TEXT,
     phone               TEXT,
     status              TEXT    NOT NULL DEFAULT 'PENDING'
                         CHECK (status IN ('PENDING','IN_PROGRESS','COMPLETED','FAILED')),

@@ -1,9 +1,14 @@
 import asyncio
 import os
 from datetime import datetime, timedelta
+from typing import Callable
 
 import httpx
 from loguru import logger
+
+from app.db.repository import AuditRepository
+
+audit = AuditRepository()
 
 
 class RequestQueue:
@@ -26,7 +31,7 @@ class RequestQueue:
 
     async def loop(self):
         while True:
-            req_id, data, response_id = await self.queue.get()
+            req_id, data, log_callback, response_id = await self.queue.get()
             if not self.response_timeout_waited(response_id):
                 if self.queue.empty():
                     await asyncio.sleep(1)
@@ -36,6 +41,7 @@ class RequestQueue:
                 self.done[req_id] = res
             except Exception as ex:
                 logger.error(ex)
+                await log_callback(ex.args[0])
                 await self.queue.put((req_id, data, response_id))
 
             await asyncio.sleep(5)
@@ -48,9 +54,11 @@ class RequestQueue:
         if self.queue_task:
             self.queue_task.cancel()
 
-    async def req(self, data, response_id=None) -> httpx.Response:
+    async def req(
+        self, data, log_callback: Callable, response_id: str | None = None
+    ) -> httpx.Response:
         req_id = id(data)
-        await self.queue.put((req_id, data, response_id))
+        await self.queue.put((req_id, data, log_callback, response_id))
 
         while req_id not in self.done:
             await asyncio.sleep(1)
