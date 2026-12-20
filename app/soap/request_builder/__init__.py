@@ -1,3 +1,3 @@
-from .builder import SoapRequiestBuilder
+from .builder import SoapRequestBuilder
 
-__all__ = ["SoapRequiestBuilder"]
+__all__ = ["SoapRequestBuilder"]

@@ -1,3 +1,4 @@
+import asyncio
 from asyncio import sleep
 from os import stat
 from time import sleep
@@ -18,7 +19,7 @@ audit = AuditRepository()
 users = UserRepository()
 
 
-def log_callback(**kwargs):
+def log_callback_creator(**kwargs):
     async def lcb(error_text):
         await audit.log(error_text=error_text, **kwargs)
 
@@ -35,7 +36,7 @@ async def round(soap_args: SoapArgs, user_id: int) -> dict | None:
     )
     r = await request_queue.req(
         q,
-        log_callback(
+        log_callback_creator(
             direction=Direction.OUTGOING,
             method_name=soap_args.method,
             payload=q,
@@ -75,7 +76,7 @@ async def round(soap_args: SoapArgs, user_id: int) -> dict | None:
         )
         r = await request_queue.req(
             q,
-            log_callback=log_callback(
+            log_callback=log_callback_creator(
                 direction=Direction.OUTGOING,
                 method_name=soap_args.method,
                 payload=q,
@@ -166,8 +167,9 @@ async def bind_task(user_id: int, req: BindRequestPhone | BindRequestInn):
         "GetBindPartnerStatusResponse",
         {"Id": message_id},
     )
-    result = None
-    while result in (None, "IN_PROGRESS"):
+
+    # TODO: Можно проверять количесво ретраев
+    while True:
         message = await round(msg, user_id)
         if message is None or "Result" not in message or "Inn" not in message:
             await users.update(
@@ -175,17 +177,22 @@ async def bind_task(user_id: int, req: BindRequestPhone | BindRequestInn):
                 status="FAILED",
             )
             return
-        result = message["Result"]
 
-    if result == "COMPLETED":
-        await users.update(
-            user_id=user_id,
-            status=result,
-            inn=message["Inn"],
-            confirmed_permissions=[p.value for p in req.permissions],
-        )
-    else:
-        await users.update(
-            user_id=user_id,
-            status=result,
-        )
+        result = message["Result"]
+        if result == "IN_PROGRESS":
+            # не чаще 5 раз в час по одной активной заявке (распределяем равномерно)
+            await asyncio.sleep(12 * 60)
+        elif result == "COMPLETED":
+            await users.update(
+                user_id=user_id,
+                status=result,
+                inn=message["Inn"],
+                confirmed_permissions=[p.value for p in req.permissions],
+            )
+            return
+        else:
+            await users.update(
+                user_id=user_id,
+                status=result,
+            )
+            return

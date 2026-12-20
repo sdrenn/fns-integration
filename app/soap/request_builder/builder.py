@@ -3,7 +3,7 @@ from typing import Iterable
 from .templates import GET_MESSAGE_REQUEST_TEMPLATE, SEND_MESSAGE_REQUEST_TEMPLATE
 
 
-class SoapRequiestBuilder:
+class SoapRequestBuilder:
     def _join(self, string: str) -> str:
         return "".join(string.strip("\n").split("\n"))
 
