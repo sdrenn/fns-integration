@@ -5,7 +5,6 @@ from dotenv import load_dotenv
 from loguru import logger
 
 load_dotenv()
-print("AAA", os.environ["DATABASE_PATH"])
 import os
 
 from fastapi import APIRouter, FastAPI

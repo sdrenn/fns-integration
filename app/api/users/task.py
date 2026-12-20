@@ -203,6 +203,7 @@ async def bind_task(user_id: int, req: BindRequestPhone | BindRequestInn):
                     status=result,
                 )
                 await asyncio.sleep(12 * 60)
+
             elif result == "COMPLETED":
                 if "Inn" not in message:
                     logger.warning("bind_task: не получен Inn, user_id={}", user_id)
