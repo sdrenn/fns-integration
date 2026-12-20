@@ -1,3 +1,5 @@
+"""Фоновые задачи привязки НП НПД к Партнёру."""
+
 import asyncio
 from asyncio import sleep
 from os import stat
@@ -20,6 +22,8 @@ users = UserRepository()
 
 
 def log_callback_creator(**kwargs):
+    """Фабрика колбэка для логирования ошибок очереди в аудит."""
+
     async def lcb(error_text):
         await audit.log(error_text=error_text, **kwargs)
 
@@ -27,6 +31,7 @@ def log_callback_creator(**kwargs):
 
 
 async def round(soap_args: SoapArgs, user_id: int) -> dict | None:
+    """Отправить SendMessageRequest и дождаться Message."""
     q = request_builder.build_send_msg(soap_args.method, soap_args.params)
     await audit.log(
         direction=Direction.OUTGOING,
@@ -151,48 +156,72 @@ async def round(soap_args: SoapArgs, user_id: int) -> dict | None:
 
 
 async def bind_task(user_id: int, req: BindRequestPhone | BindRequestInn):
-    msg = req.to_soap_tuple()
-    message = await round(msg, user_id)
-    if message is None or "Id" not in message:
-        await users.update(
-            user_id=user_id,
-            status="FAILED",
-        )
-        return
+    """Фоновая задача привязки НП НПД к Партнёру."""
+    logger.info("bind_task start: user_id={}, type={}", user_id, type(req).__name__)
 
-    message_id = message["Id"]
-
-    msg = SoapArgs(
-        "GetBindPartnerStatusRequest",
-        "GetBindPartnerStatusResponse",
-        {"Id": message_id},
-    )
-
-    # TODO: Можно проверять количесво ретраев
-    while True:
+    try:
+        msg = req.to_soap_tuple()
         message = await round(msg, user_id)
-        if message is None or "Result" not in message or "Inn" not in message:
+        if message is None or "Id" not in message:
             await users.update(
                 user_id=user_id,
                 status="FAILED",
             )
+            logger.warning("bind_task: не получен Id заявки, user_id={}", user_id)
             return
 
-        result = message["Result"]
-        if result == "IN_PROGRESS":
-            # не чаще 5 раз в час по одной активной заявке (распределяем равномерно)
-            await asyncio.sleep(12 * 60)
-        elif result == "COMPLETED":
-            await users.update(
-                user_id=user_id,
-                status=result,
-                inn=message["Inn"],
-                confirmed_permissions=[p.value for p in req.permissions],
+        message_id = message["Id"]
+        logger.info("bind_task: заявка создана, message_id={}", message_id)
+
+        msg = SoapArgs(
+            "GetBindPartnerStatusRequest",
+            "GetBindPartnerStatusResponse",
+            {"Id": message_id},
+        )
+
+        # TODO: Можно проверять количесво ретраев
+        while True:
+            message = await round(msg, user_id)
+            if message is None or "Result" not in message:
+                logger.warning("bind_task: не получен Result, user_id={}", user_id)
+                await users.update(
+                    user_id=user_id,
+                    status="FAILED",
+                )
+                return
+
+            result = message["Result"]
+            logger.info(
+                "bind_task:  status={} application_id={}",
+                result,
+                message_id,
             )
-            return
-        else:
-            await users.update(
-                user_id=user_id,
-                status=result,
-            )
-            return
+            if result == "IN_PROGRESS":
+                # не чаще 5 раз в час по одной активной заявке (распределяем равномерно)
+                await users.update(
+                    user_id=user_id,
+                    status=result,
+                )
+                await asyncio.sleep(12 * 60)
+            elif result == "COMPLETED":
+                if "Inn" not in message:
+                    logger.warning("bind_task: не получен Inn, user_id={}", user_id)
+                await users.update(
+                    user_id=user_id,
+                    status=result,
+                    inn=message.get("Inn"),
+                    confirmed_permissions=[p.value for p in req.permissions],
+                )
+                return
+            else:
+                await users.update(
+                    user_id=user_id,
+                    status=result,
+                )
+                return
+    except asyncio.CancelledError:
+        logger.info("bind_task cancelled: user_id={}", user_id)
+        raise
+    except Exception:  # noqa: BLE001
+        logger.exception("bind_task failed: user_id={}", user_id)
+        await users.update(user_id=user_id, status="FAILED")

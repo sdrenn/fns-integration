@@ -47,6 +47,7 @@ db = Database()
 
 
 async def init_db() -> None:
+    print("AAAAAA")
     await db.connect()
 
 

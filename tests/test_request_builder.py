@@ -36,3 +36,13 @@ def test_request_get():
     assert request_builder.build_get_msg(
         {"MessageId": "111"},
     ) == "".join(get_expected.strip("\n").split("\n"))
+
+
+def test_request_send_multiple_permissions():
+    xml = request_builder.build_send_msg(
+        "PostBindPartnerWithPhoneRequest",
+        {"Phone": "+79990000001", "Permissions": ["INCOME_LIST", "TAX_PAYMENT"]},
+    )
+    assert xml.count("<f:Permissions>") == 2
+    assert "<f:Permissions>INCOME_LIST</f:Permissions>" in xml
+    assert "<f:Permissions>TAX_PAYMENT</f:Permissions>" in xml
