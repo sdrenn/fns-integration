@@ -1,6 +1,13 @@
 from enum import StrEnum
+from typing import Any, NamedTuple
 
 from pydantic import BaseModel, Field
+
+
+class SoapArgs(NamedTuple):
+    method: str
+    method_resp: str
+    params: dict[str, Any]
 
 
 class Permission(StrEnum):
@@ -20,8 +27,8 @@ class BindRequestPhone(BaseModel):
     phone: str = Field(pattern=r"^\+[1-9]\d{1,14}$")
     permissions: list[Permission]
 
-    def to_soap_tuple(self):
-        return (
+    def to_soap_tuple(self) -> SoapArgs:
+        return SoapArgs(
             "PostBindPartnerWithPhoneRequest",
             "PostBindPartnerWithPhoneResponse",
             {"Phone": self.phone, "Permissions": self.permissions},
@@ -30,11 +37,11 @@ class BindRequestPhone(BaseModel):
 
 class BindRequestInn(BaseModel):
     fio: str
-    inn: int
+    inn: str
     permissions: list[Permission]
 
-    def to_soap_tuple(self):
-        return (
+    def to_soap_tuple(self) -> SoapArgs:
+        return SoapArgs(
             "PostBindPartnerWithInnRequest",
             "PostBindPartnerWithInnResponse",
             {"Inn": self.inn, "Permissions": self.permissions},

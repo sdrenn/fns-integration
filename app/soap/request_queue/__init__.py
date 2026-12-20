@@ -11,12 +11,12 @@ class RequestQueue:
         self.queue = asyncio.Queue()
         self.done = {}
         self.run = False
+        self.queue_task = None
         self.url = os.environ["SOAP_URL"] + "/soap"
         self.response_id_last_requested: dict[str, datetime] = {}
 
     def run_loop(self):
-        asyncio.create_task(self.loop())
-        self.run = True
+        self.queue_task = asyncio.create_task(self.loop())
 
     def response_timeout_waited(self, response_id: str) -> bool:
         if response_id not in self.response_id_last_requested:
@@ -40,17 +40,24 @@ class RequestQueue:
 
             await asyncio.sleep(5)
 
-    async def req(self, data, response_id=None):
-        if not self.run:
+    async def start(self):
+        if not self.queue_task:
             self.run_loop()
+
+    async def stop(self):
+        if self.queue_task:
+            self.queue_task.cancel()
+
+    async def req(self, data, response_id=None) -> httpx.Response:
         req_id = id(data)
         await self.queue.put((req_id, data, response_id))
+
         while req_id not in self.done:
             await asyncio.sleep(1)
         res = self.done.pop(req_id)
         return res
 
-    async def _req(self, data):
+    async def _req(self, data) -> httpx.Response:
         headers = {"Content-Type": "application/xml"}
         async with httpx.AsyncClient() as client:
             r = await client.post(self.url, data=data, headers=headers)

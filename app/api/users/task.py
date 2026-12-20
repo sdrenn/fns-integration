@@ -1,60 +1,157 @@
 from asyncio import sleep
 from os import stat
 from time import sleep
+from typing import NamedTuple
 
 import httpx
 import loguru
+from fastapi import status
 from loguru import logger
 
+from app.db.models import Direction
+from app.db.repository import AuditRepository, UserRepository
 from app.soap import request_builder, request_queue, response_parser
 
-from .models import BindRequestInn, BindRequestPhone
+from .models import BindRequestInn, BindRequestPhone, SoapArgs
+
+audit = AuditRepository()
+users = UserRepository()
 
 
-async def round(msg_send):
-    msg_type, msg_resp_type, msg_params = msg_send
-    q = request_builder.build_send_msg(msg_type, msg_params)
+async def round(soap_args: SoapArgs, user_id: int) -> dict | None:
+    q = request_builder.build_send_msg(soap_args.method, soap_args.params)
+    await audit.log(
+        direction=Direction.OUTGOING,
+        method_name=soap_args.method,
+        payload=q,
+        related_user_id=user_id,
+    )
     r = await request_queue.req(q)
+    await audit.log(
+        direction=Direction.INCOMING,
+        method_name=soap_args.method,
+        payload=r.text,
+        http_status=r.status_code,
+        related_user_id=user_id,
+    )
     resp = response_parser.parse_req(r.text)
-    print(resp)
 
     if "MessageId" not in resp:
-        return
+        await audit.log(
+            direction=Direction.INCOMING,
+            method_name=soap_args.method,
+            payload=r.text,
+            http_status=r.status_code,
+            soap_status="UNPARSABLE_RESPONSE",
+            related_user_id=user_id,
+            error_text="Неудалось разобрать ответ SOAP сервиса",
+        )
     message_id = resp["MessageId"]
-    print(message_id)
 
     q = request_builder.build_get_msg({"MessageId": message_id})
     while True:
+        await audit.log(
+            direction=Direction.OUTGOING,
+            method_name=soap_args.method,
+            payload=q,
+            related_user_id=user_id,
+            related_message_id=message_id,
+        )
         r = await request_queue.req(q, response_id=message_id)
+
         status, resp = response_parser.parse_resp(r.text)
-        print(resp)
         if status == "COMPLETED":
             message = resp["Message"]
-            if msg_resp_type in message:
-                return message[msg_resp_type]
-            elif "Code" in message and "Message" in message:
-                msg = message["Message"]
-                code = message["Code"]
-                logger.error(f"{code}: {msg}")
+            if soap_args.method_resp in message:
+                await audit.log(
+                    direction=Direction.INCOMING,
+                    method_name=soap_args.method,
+                    payload=r.text,
+                    http_status=r.status_code,
+                    soap_status=status,
+                    related_user_id=user_id,
+                    related_message_id=message_id,
+                )
+                return message[soap_args.method_resp]
+            elif "SmzPlatformError" in message:
+                spe = message["SmzPlatformError"]
+                if "Code" in spe and "Message" in spe:
+                    msg = spe["Message"]
+                    code = spe["Code"]
+                    await audit.log(
+                        direction=Direction.INCOMING,
+                        method_name=soap_args.method,
+                        payload=r.text,
+                        http_status=r.status_code,
+                        soap_status=status + "/" + code,
+                        related_user_id=user_id,
+                        related_message_id=message_id,
+                        error_text=msg,
+                    )
+                else:
+                    await audit.log(
+                        direction=Direction.INCOMING,
+                        method_name=soap_args.method,
+                        payload=r.text,
+                        http_status=r.status_code,
+                        soap_status=status + "/UNPARSABLE_RESPONSE",
+                        related_user_id=user_id,
+                        related_message_id=message_id,
+                        error_text="Неудалось разобрать ответ SOAP сервиса",
+                    )
                 return
+            else:
+                await audit.log(
+                    direction=Direction.INCOMING,
+                    method_name=soap_args.method,
+                    payload=r.text,
+                    http_status=r.status_code,
+                    soap_status=status + "/UNPARSABLE_RESPONSE",
+                    related_user_id=user_id,
+                    related_message_id=message_id,
+                    error_text="Неудалось разобрать ответ SOAP сервиса",
+                )
+                return
+        else:
+            await audit.log(
+                direction=Direction.INCOMING,
+                method_name=soap_args.method,
+                payload=r.text,
+                http_status=r.status_code,
+                soap_status=status,
+                related_user_id=user_id,
+                related_message_id=message_id,
+            )
 
 
-async def bind_task(req: BindRequestPhone | BindRequestInn):
+async def bind_task(user_id: int, req: BindRequestPhone | BindRequestInn):
     msg = req.to_soap_tuple()
-    print(msg)
-    message = await round(msg)
-    if message is None:
+    message = await round(msg, user_id)
+    if message is None or "Id" not in message:
         return
 
     message_id = message["Id"]
 
-    print("new round")
-    msg = (
+    msg = SoapArgs(
         "GetBindPartnerStatusRequest",
         "GetBindPartnerStatusResponse",
         {"Id": message_id},
     )
-    message = await round(msg)
-    if message is None:
-        return
-    print(message["Result"])
+    result = None
+    while result in (None, "IN_PROGRESS"):
+        message = await round(msg, user_id)
+        if message is None or "Result" not in message:
+            return
+        result = message["Result"]
+
+    if result == "COMPLETED":
+        await users.update(
+            user_id=user_id,
+            status=result,
+            confirmed_permissions=[p.value for p in req.permissions],
+        )
+    else:
+        await users.update(
+            user_id=user_id,
+            status=result,
+        )
