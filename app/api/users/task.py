@@ -61,6 +61,7 @@ async def round(soap_args: SoapArgs, user_id: int) -> dict | None:
             related_user_id=user_id,
             error_text="Неудалось разобрать ответ SOAP сервиса",
         )
+        return
     message_id = resp["MessageId"]
 
     q = request_builder.build_get_msg({"MessageId": message_id})
